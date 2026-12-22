@@ -1,0 +1,338 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Which ragam?</title>
+<style>
+  :root {
+    --bg: #f6f3ee; --card: #fffdf9; --ink: #26221d; --soft: #6f675d; --line: #e4ddd2;
+    --accent: #b4532a; --accent-ink: #fff; --good: #2f7d4f; --good-bg: #e6f2ea; --bad: #a33a2b; --bad-bg: #f8e7e3;
+    --bar: #d9cfc2; --bar-you: #b4532a; --chip: #efe9e0; --chip-on: #26221d; --chip-on-ink: #fffdf9;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #1b1916; --card: #24211d; --ink: #f1ece4; --soft: #a99f92; --line: #3a352f;
+      --accent: #e07a4b; --accent-ink: #1b1916; --good: #7fcf9c; --good-bg: #1f3327; --bad: #f09484; --bad-bg: #3a2420;
+      --bar: #4a433b; --bar-you: #e07a4b; --chip: #302c27; --chip-on: #f1ece4; --chip-on-ink: #1b1916;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }
+  main { max-width: 680px; margin: 0 auto; padding: 28px 20px 60px; }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
+  h1 { font-size: 26px; margin: 0; letter-spacing: -0.01em; }
+  h1 span { color: var(--accent); }
+  .score { display: flex; gap: 8px; align-items: center; }
+  .pill { background: var(--card); border: 1px solid var(--line); border-radius: 999px; padding: 4px 12px;
+          font-size: 14px; color: var(--soft); white-space: nowrap; }
+  .pill b { color: var(--ink); font-variant-numeric: tabular-nums; }
+  button { font: inherit; cursor: pointer; border-radius: 10px; border: 1px solid var(--line);
+           background: var(--card); color: var(--ink); padding: 8px 14px; }
+  button:hover { border-color: var(--soft); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
+  button.link { border: none; background: none; color: var(--soft); padding: 4px 6px; text-decoration: underline; }
+  button:disabled { opacity: .5; cursor: default; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 22px; margin-bottom: 16px; }
+  .player { display: flex; align-items: center; gap: 16px; }
+  .play { width: 64px; height: 64px; border-radius: 50%; flex: none; display: grid; place-items: center;
+          background: var(--accent); border: none; color: var(--accent-ink); }
+  .play svg { width: 26px; height: 26px; }
+  .track { flex: 1; }
+  .bar { height: 8px; background: var(--bar); border-radius: 4px; overflow: hidden; cursor: pointer; }
+  .bar div { height: 100%; width: 0; background: var(--accent); border-radius: 4px; }
+  .times { display: flex; justify-content: space-between; font-size: 13px; color: var(--soft); margin-top: 6px;
+           font-variant-numeric: tabular-nums; }
+  .under { display: flex; gap: 8px; margin-top: 14px; flex-wrap: wrap; }
+  .note { font-size: 13px; color: var(--soft); margin-top: 10px; }
+  form.guess { display: flex; gap: 10px; margin-top: 20px; }
+  input[type=text], input[type=password] { flex: 1; font: inherit; font-size: 18px; padding: 11px 14px; border-radius: 10px;
+                     border: 1px solid var(--line); background: var(--bg); color: var(--ink); min-width: 0; }
+  input[type=text]:focus, input[type=password]:focus { outline: 2px solid var(--accent); outline-offset: 1px; border-color: transparent; }
+  .result { border-radius: 12px; padding: 14px 16px; margin-bottom: 16px; }
+  .result.good { background: var(--good-bg); color: var(--good); }
+  .result.bad { background: var(--bad-bg); color: var(--bad); }
+  .result .big { font-size: 22px; font-weight: 700; color: var(--ink); }
+  .result .said { font-size: 15px; }
+  .meta { font-size: 14px; color: var(--soft); margin: 4px 0 16px; }
+  .meta a { color: var(--accent); }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--soft); margin: 0 0 10px; }
+  .row { display: grid; grid-template-columns: 170px 1fr 44px; align-items: center; gap: 10px; margin: 6px 0; font-size: 15px; }
+  .row .fill { height: 10px; border-radius: 0 5px 5px 0; background: var(--bar); }
+  .row.answer .fill { background: var(--good); }
+  .row .pct { text-align: right; font-variant-numeric: tabular-nums; color: var(--soft); font-size: 14px; }
+  .agree { font-size: 14px; margin-top: 12px; padding: 10px 12px; border-radius: 10px; background: var(--chip); }
+  .actions { display: flex; justify-content: space-between; align-items: center; margin-top: 18px; gap: 10px; flex-wrap: wrap; }
+  .flag { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
+  .flag label { display: block; font-size: 14px; color: var(--soft); margin: 8px 0 4px; }
+  .flag .saved { color: var(--good); font-size: 14px; }
+  .settings h2 { margin-top: 4px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; max-height: 260px; overflow: auto; padding: 2px; }
+  .chip { border-radius: 999px; padding: 4px 11px; font-size: 14px; background: var(--chip); border: 1px solid transparent; }
+  .chip.on { background: var(--chip-on); color: var(--chip-on-ink); }
+  .chip small { opacity: .6; margin-left: 4px; }
+  .tools { display: flex; gap: 8px; align-items: center; margin: 10px 0; flex-wrap: wrap; }
+  .tools input[type=text] { font-size: 15px; padding: 7px 11px; }
+  .check { display: flex; gap: 8px; align-items: flex-start; font-size: 15px; margin-top: 14px; }
+  .modes { display: flex; gap: 6px; margin: -4px 0 16px; }
+  .modes button { border-radius: 999px; padding: 6px 14px; font-size: 15px; }
+  .modes button.on { background: var(--chip-on); color: var(--chip-on-ink); border-color: var(--chip-on); }
+  .modes .count { opacity: .7; margin-left: 4px; }
+  .result.neutral { background: var(--chip); color: var(--soft); }
+  .choices { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 16px; }
+  .choices input[type=text] { font-size: 15px; padding: 8px 11px; flex: 1 1 160px; }
+  .choices .wide { display: flex; gap: 8px; flex: 1 1 100%; }
+  .done { color: var(--good); font-weight: 600; margin: 4px 0 16px; }
+  .hidden { display: none !important; }
+  .error { color: var(--bad); }
+  kbd { font: 12px ui-monospace, monospace; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 4px; }
+  @media (max-width: 520px) { .row { grid-template-columns: 110px 1fr 40px; } header { flex-wrap: wrap; } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Which <span>ragam</span>?</h1>
+    <div class="score hidden" id="scores">
+      <span class="pill">You <b id="you">0</b></span>
+      <span class="pill">Computer <b id="computer">0</b></span>
+      <span class="pill">Round <b id="rounds">0</b></span>
+      <button id="gear" title="Choose ragams">⚙︎</button>
+    </div>
+  </header>
+
+  <section class="card" id="locked">
+    <h2>This game is for friends</h2>
+    <p class="note" style="font-size:15px">Type the password you were sent.</p>
+    <form class="guess" id="unlock-form" autocomplete="off">
+      <input type="password" id="password" placeholder="Password" aria-label="Password">
+      <button class="primary" type="submit">Open</button>
+    </form>
+    <div class="note error" id="unlock-error"></div>
+  </section>
+
+  <section class="card settings hidden" id="settings">
+    <h2>Ragams in the game</h2>
+    <div class="tools">
+      <input type="text" id="filter" placeholder="Find a ragam…">
+      <button id="all">All</button>
+      <button id="none">None</button>
+      <span class="note" id="chosen"></span>
+    </div>
+    <div class="chips" id="chips"></div>
+    <div class="actions"><span></span><button class="primary" id="done">Done</button></div>
+  </section>
+
+  <section class="card hidden" id="play-card">
+    <div class="player">
+      <button class="play" id="play" aria-label="Play">
+        <svg id="icon-play" viewBox="0 0 24 24"><path fill="currentColor" d="M7 4.5v15l13-7.5z"/></svg>
+        <svg id="icon-pause" class="hidden" viewBox="0 0 24 24"><path fill="currentColor" d="M6 4h4.5v16H6zM13.5 4H18v16h-4.5z"/></svg>
+      </button>
+      <div class="track">
+        <div class="bar" id="bar"><div id="progress"></div></div>
+        <div class="times"><span id="now">0:00</span><span id="length">0:30</span></div>
+      </div>
+    </div>
+    <div class="under"><button id="replay">↺ From the start</button></div>
+    <div class="note" id="kind"></div>
+    <form class="guess" id="guess-form" autocomplete="off">
+      <input type="text" id="guess" list="names" placeholder="Type the ragam…" aria-label="Your guess">
+      <datalist id="names"></datalist>
+      <button class="primary" type="submit">Guess</button>
+    </form>
+    <div class="actions" id="guess-actions">
+      <span class="note"><kbd>Enter</kbd> to guess · <kbd>Esc</kbd> to play or pause</span>
+      <button class="link" id="dunno" type="button">I don't know, show me</button>
+    </div>
+    <div class="note error" id="error"></div>
+  </section>
+
+  <section class="card hidden" id="reveal">
+    <div class="result" id="result">
+      <div class="said" id="said"></div>
+      <div class="big" id="answer"></div>
+    </div>
+    <div class="meta" id="meta"></div>
+    <h2>The computer's guess</h2>
+    <div id="bars"></div>
+    <div class="actions"><span class="note">The computer never heard this concert while learning.</span>
+      <button class="primary" id="next">Next clip →</button></div>
+  </section>
+  <p class="note" style="text-align:center">Recordings shared among friends for practice. Please don't pass the password on.</p>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const audio = new Audio();
+let key, all, names = {}, round = null, answered = false, seen = new Set(), blobUrl = null;
+let score = JSON.parse(localStorage.getItem("ragam-web-score") || '{"you":0,"computer":0,"rounds":0}');
+let chosen = new Set(JSON.parse(localStorage.getItem("ragam-web-chosen") || "[]"));
+
+// ---- The lock: the password becomes a key (PBKDF2), which opens each file (AES-GCM). ----
+const bytes = b64 => Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+async function keyFrom(password) {
+  const lock = await (await fetch("lock.json")).json();
+  const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveKey"]);
+  return crypto.subtle.deriveKey({name: "PBKDF2", salt: bytes(lock.salt), iterations: lock.rounds, hash: "SHA-256"},
+                                 base, {name: "AES-GCM", length: 256}, false, ["decrypt"]);
+}
+async function open(path) {
+  const sealed = new Uint8Array(await (await fetch(path)).arrayBuffer());
+  return crypto.subtle.decrypt({name: "AES-GCM", iv: sealed.slice(0, 12)}, key, sealed.slice(12));
+}
+
+async function unlock(password) {
+  $("unlock-error").textContent = "Opening…";
+  try {
+    key = await keyFrom(password);
+    const book = JSON.parse(new TextDecoder().decode(await open("rounds.bin")));
+    all = book.rounds; names = book.names;
+  } catch (e) {
+    $("unlock-error").textContent = "That password didn't work.";
+    localStorage.removeItem("ragam-web-password");
+    return;
+  }
+  localStorage.setItem("ragam-web-password", password);
+  history.replaceState(null, "", location.pathname);      // take the password out of the address bar
+  $("locked").classList.add("hidden"); $("play-card").classList.remove("hidden"); $("scores").classList.remove("hidden");
+  showScore(); drawChips(); next();
+}
+
+// ---- Spellings: 'thodi' and 'Todi' are the same ragam (the same rules as core/ragams.py). ----
+function spell(name) {
+  let s = name.normalize("NFD").replace(/r\u0325/g, "ri").replace(/r\u0323/g, "ri").replace(/[\u0300-\u036f]/g, "");
+  s = s.toLowerCase().replace(/[^a-z]/g, "");
+  for (const [a, b] of [["ee", "i"], ["oo", "u"], ["aa", "a"], ["ow", "au"], ["ou", "au"], ["sh", "s"], ["ch", "c"],
+                        ["th", "t"], ["dh", "d"], ["bh", "b"], ["kh", "k"], ["gh", "g"], ["w", "v"]]) s = s.split(a).join(b);
+  return s;
+}
+function apart(a, b) {      // how many letters must change to turn a into b
+  const row = Array.from({length: b.length + 1}, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    let last = row[0]; row[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const was = row[j];
+      row[j] = Math.min(row[j] + 1, row[j - 1] + 1, last + (a[i - 1] === b[j - 1] ? 0 : 1));
+      last = was;
+    }
+  }
+  return row[b.length];
+}
+function recognise(typed, playing) {
+  const k = spell(typed);
+  const known = names[k] || typed.trim().replace(/\s+/g, " ");
+  const inGame = Object.fromEntries(playing.map(n => [spell(n), n]));
+  if (inGame[spell(known)]) return inGame[spell(known)];
+  if (names[k]) return known;                                  // a real ragam, just not in this game
+  let best = null, closest = 99;
+  for (const [s, n] of Object.entries(inGame)) { const d = apart(k, s); if (d < closest) { closest = d; best = n; } }
+  return best && closest <= Math.max(1, Math.floor(k.length * 0.15)) ? best : known;     // fix a slip only
+}
+
+// ---- The game ----
+const time = s => isFinite(s) ? `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}` : "0:00";
+function showScore() {
+  $("you").textContent = score.you; $("computer").textContent = score.computer; $("rounds").textContent = score.rounds;
+  localStorage.setItem("ragam-web-score", JSON.stringify(score));
+}
+function counts() { const c = {}; for (const r of all) c[r.ragam] = (c[r.ragam] || 0) + 1; return c; }
+function playing() { const c = counts(); return Object.keys(c).sort().filter(n => !chosen.size || chosen.has(n)); }
+
+function drawChips() {
+  const find = $("filter").value.toLowerCase(), c = counts();
+  $("chips").innerHTML = "";
+  for (const name of Object.keys(c).sort()) {
+    if (find && !name.toLowerCase().includes(find)) continue;
+    const chip = document.createElement("button");
+    chip.className = "chip" + (chosen.has(name) ? " on" : "");
+    chip.innerHTML = `${name}<small>${c[name]}</small>`;
+    chip.onclick = () => { chosen.has(name) ? chosen.delete(name) : chosen.add(name); drawChips(); };
+    $("chips").appendChild(chip);
+  }
+  const p = playing();
+  $("chosen").textContent = chosen.size ? `${p.length} chosen` : `All ${p.length}`;
+  $("names").innerHTML = p.map(n => `<option value="${n}">`).join("");
+  localStorage.setItem("ragam-web-chosen", JSON.stringify([...chosen]));
+}
+
+async function next() {
+  $("error").textContent = "";
+  const p = playing();
+  if (!p.length) { $("error").textContent = "Choose at least one ragam (⚙︎)."; return; }
+  // Pick the ragam first, so ragams with many songs don't come up more often.
+  const ragam = p[Math.floor(Math.random() * p.length)];
+  let pool = all.filter(r => r.ragam === ragam && !seen.has(r.clip));
+  if (!pool.length) { all.filter(r => r.ragam === ragam).forEach(r => seen.delete(r.clip)); pool = all.filter(r => r.ragam === ragam); }
+  round = pool[Math.floor(Math.random() * pool.length)];
+  seen.add(round.clip); answered = false;
+  $("reveal").classList.add("hidden");
+  $("guess-form").classList.remove("hidden"); $("guess-actions").classList.remove("hidden");
+  $("guess").value = ""; $("guess").focus();
+  $("kind").textContent = `One of ${p.length} ragams.`;
+  const sound = await open(`clips/${round.clip}.bin`);
+  if (blobUrl) URL.revokeObjectURL(blobUrl);
+  blobUrl = URL.createObjectURL(new Blob([sound], {type: "audio/mp4"}));
+  audio.src = blobUrl; audio.play().catch(() => {});
+}
+
+function reveal(typed) {
+  if (!round || answered) return;
+  answered = true;
+  const p = playing(), guess = typed.trim() ? recognise(typed, p) : null, right = guess === round.ragam;
+  // The computer's guesses, among the ragams in play.
+  let computer = round.computer.filter(([r]) => p.includes(r));
+  const total = computer.reduce((t, [, c]) => t + c, 0);
+  computer = computer.slice(0, 3).map(([r, c]) => [r, c / total]);
+  const computerRight = computer.length && computer[0][0] === round.ragam;
+  score.rounds++; if (right) score.you++; if (computerRight) score.computer++; showScore();
+  $("guess-form").classList.add("hidden"); $("guess-actions").classList.add("hidden");
+  $("result").className = "result " + (right ? "good" : "bad");
+  $("said").textContent = !guess ? "You skipped this one." : right ? "Correct!" :
+                          `You said ${guess}${p.includes(guess) ? "" : " (not one of the ragams in this game)"}.`;
+  $("answer").textContent = `It's ${round.ragam}`;
+  const clean = s => s.replace(/[<>&]/g, "");
+  const bits = [round.title, round.artist && round.artist !== round.title ? round.artist : "",
+                round.concert && ![round.title, round.artist].includes(round.concert) ? round.concert : "", `at ${round.at}`].filter(Boolean);
+  $("meta").innerHTML = bits.map(clean).join(" · ") +
+                        (round.link ? ` · <a href="${round.link}" target="_blank" rel="noopener">hear it on YouTube</a>` : "");
+  $("bars").innerHTML = computer.length ? computer.map(([r, c]) => `
+    <div class="row ${r === round.ragam ? "answer" : ""}">
+      <span>${r}</span><div class="fill" style="width:${Math.max(2, c * 100)}%"></div>
+      <span class="pct">${Math.round(c * 100)}%</span></div>`).join("")
+    : '<div class="note">None of the computer\'s top guesses are among the ragams you chose.</div>';
+  $("reveal").classList.remove("hidden");
+  $("next").focus();
+}
+
+$("unlock-form").onsubmit = e => { e.preventDefault(); unlock($("password").value); };
+$("guess-form").onsubmit = e => { e.preventDefault(); if ($("guess").value.trim()) reveal($("guess").value); };
+$("dunno").onclick = () => reveal("");
+$("next").onclick = next;
+$("play").onclick = () => audio.paused ? audio.play() : audio.pause();
+$("replay").onclick = () => { audio.currentTime = 0; audio.play(); };
+$("bar").onclick = e => { const r = $("bar").getBoundingClientRect(); audio.currentTime = (e.clientX - r.left) / r.width * audio.duration; };
+$("gear").onclick = () => $("settings").classList.toggle("hidden");
+$("done").onclick = () => { $("settings").classList.add("hidden"); next(); };
+$("all").onclick = () => { chosen.clear(); drawChips(); };
+$("none").onclick = () => { chosen = new Set(["__none__"]); drawChips(); };
+$("filter").oninput = drawChips;
+audio.onplay = () => { $("icon-play").classList.add("hidden"); $("icon-pause").classList.remove("hidden"); };
+audio.onpause = audio.onended = () => { $("icon-play").classList.remove("hidden"); $("icon-pause").classList.add("hidden"); };
+audio.ontimeupdate = () => {
+  $("progress").style.width = `${audio.currentTime / (audio.duration || 30) * 100}%`;
+  $("now").textContent = time(audio.currentTime); $("length").textContent = time(audio.duration || 30);
+};
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape" && round) { e.preventDefault(); audio.paused ? audio.play() : audio.pause(); }
+  if (e.key === "Enter" && answered && !["INPUT", "BUTTON"].includes(document.activeElement.tagName)) next();
+});
+
+// A link ending in #password opens the game straight away; so does a password used here before.
+const given = decodeURIComponent(location.hash.slice(1)) || localStorage.getItem("ragam-web-password");
+if (given) unlock(given); else $("password").focus();
+</script>
+</body>
+</html>
