@@ -113,6 +113,22 @@
     <div class="note error" id="unlock-error"></div>
   </section>
 
+  <nav class="modes hidden" id="modes">
+    <button id="mode-play" class="on">Play</button>
+    <button id="mode-help">Help train the model<span class="count" id="left"></span></button>
+  </nav>
+
+  <section class="card hidden" id="who">
+    <h2>Help train the model</h2>
+    <p class="note" style="font-size:15px">These songs were found on YouTube, and their titles say which ragam they're in.
+      Titles are sometimes wrong, so the computer only learns from a song once two people have heard it and agree.
+      Listen, say what you hear, then see what the title says.</p>
+    <form class="guess" id="who-form" autocomplete="off">
+      <input type="text" id="who-name" placeholder="Your name (so different people's answers can be counted)">
+      <button class="primary" type="submit">Start</button>
+    </form>
+  </section>
+
   <section class="card settings hidden" id="settings">
     <h2>Ragams in the game</h2>
     <div class="tools">
@@ -161,6 +177,31 @@
     <div class="actions"><span class="note">The computer never heard this concert while learning.</span>
       <button class="primary" id="next">Next clip →</button></div>
   </section>
+  <section class="card hidden" id="check-reveal">
+    <div class="result" id="c-result">
+      <div class="said" id="c-said"></div>
+      <div class="big" id="c-big"></div>
+    </div>
+    <div id="c-ask">
+      <h2>What is it?</h2>
+      <div class="choices">
+        <button class="primary" id="c-title"></button>
+        <button id="c-yours" class="hidden"></button>
+        <button id="c-none" title="Not Carnatic singing, an instrument, more than one ragam…">Not usable</button>
+        <button id="c-skip">Can't tell, skip</button>
+        <form class="wide" id="c-other-form" autocomplete="off">
+          <input type="text" id="c-other" list="all-names" placeholder="It's something else…">
+          <button type="submit">Send</button>
+        </form>
+      </div>
+    </div>
+    <div class="done hidden" id="c-done"></div>
+    <div class="meta" id="c-meta"></div>
+    <h2>The computer's guess</h2>
+    <div id="c-bars"></div>
+    <div class="actions"><span class="note" id="c-count"></span><button class="primary" id="c-next">Next song →</button></div>
+  </section>
+  <datalist id="all-names"></datalist>
   <p class="note" style="text-align:center">Recordings shared among friends for practice. Please don't pass the password on.</p>
 </main>
 
@@ -168,6 +209,8 @@
 const $ = id => document.getElementById(id);
 const audio = new Audio();
 let key, all, names = {}, round = null, answered = false, seen = new Set(), blobUrl = null;
+let checks = [], form = null, mode = "play", helped = Number(localStorage.getItem("ragam-web-helped") || 0);
+let done = new Set(JSON.parse(localStorage.getItem("ragam-web-done") || "[]"));
 let score = JSON.parse(localStorage.getItem("ragam-web-score") || '{"you":0,"computer":0,"rounds":0}');
 let chosen = new Set(JSON.parse(localStorage.getItem("ragam-web-chosen") || "[]"));
 
@@ -189,7 +232,7 @@ async function unlock(password) {
   try {
     key = await keyFrom(password);
     const book = JSON.parse(new TextDecoder().decode(await open("rounds.bin")));
-    all = book.rounds; names = book.names;
+    all = book.rounds; names = book.names; checks = book.checks || []; form = book.form;
   } catch (e) {
     $("unlock-error").textContent = "That password didn't work.";
     localStorage.removeItem("ragam-web-password");
@@ -198,7 +241,9 @@ async function unlock(password) {
   localStorage.setItem("ragam-web-password", password);
   history.replaceState(null, "", location.pathname);      // take the password out of the address bar
   $("locked").classList.add("hidden"); $("play-card").classList.remove("hidden"); $("scores").classList.remove("hidden");
-  showScore(); drawChips(); next();
+  $("all-names").innerHTML = [...new Set(Object.values(names))].sort().map(n => `<option value="${n}">`).join("");
+  if (form && checks.length) $("modes").classList.remove("hidden");
+  showLeft(); showScore(); drawChips(); next();
 }
 
 // ---- Spellings: 'thodi' and 'Todi' are the same ragam (the same rules as core/ragams.py). ----
@@ -258,8 +303,92 @@ function drawChips() {
   localStorage.setItem("ragam-web-chosen", JSON.stringify([...chosen]));
 }
 
+// ---- Helping: say what a YouTube song really is. Answers go to a Google Form. ----
+function waiting() { return checks.filter(c => !done.has(c.video)); }
+function showLeft() { $("left").textContent = form ? waiting().length : ""; }
+
+function setMode(m) {
+  mode = m;
+  $("mode-play").classList.toggle("on", m === "play"); $("mode-help").classList.toggle("on", m === "help");
+  $("gear").classList.toggle("hidden", m === "help"); $("settings").classList.add("hidden");
+  $("reveal").classList.add("hidden"); $("check-reveal").classList.add("hidden");
+  if (m === "help" && !localStorage.getItem("ragam-web-name")) {
+    $("play-card").classList.add("hidden"); $("who").classList.remove("hidden"); $("who-name").focus(); return;
+  }
+  $("who").classList.add("hidden"); $("play-card").classList.remove("hidden");
+  next();
+}
+
+async function nextCheck() {
+  const left = waiting();
+  if (!left.length) { $("error").textContent = "You've heard every song waiting to be checked. Thank you!"; audio.removeAttribute("src"); return; }
+  // Pick the ragam first, so every ragam gets heard, not just the ones with the most songs.
+  const ragams = [...new Set(left.map(c => c.title_ragam))];
+  const ragam = ragams[Math.floor(Math.random() * ragams.length)];
+  const pool = left.filter(c => c.title_ragam === ragam);
+  round = pool[Math.floor(Math.random() * pool.length)];
+  answered = false;
+  $("check-reveal").classList.add("hidden");
+  $("guess-form").classList.remove("hidden"); $("guess-actions").classList.remove("hidden");
+  $("guess").value = ""; $("guess").setAttribute("list", "all-names"); $("guess").focus();
+  $("kind").textContent = `A song from YouTube. What do you hear? (${left.length} waiting)`;
+  await playSealed(`checks/${round.clip}.bin`);
+}
+
+function send(answer) {
+  // A Google Form takes answers from anywhere, but doesn't let the page read its reply ("no-cors").
+  const body = new URLSearchParams({[form.fields.video]: round.video, [form.fields.title]: round.title_ragam,
+                                    [form.fields.answer]: answer, [form.fields.name]: localStorage.getItem("ragam-web-name")});
+  fetch(form.action, {method: "POST", mode: "no-cors", body}).catch(() => {});
+}
+
+function settle(text) {
+  done.add(round.video); localStorage.setItem("ragam-web-done", JSON.stringify([...done]));
+  $("c-ask").classList.add("hidden"); $("c-done").classList.remove("hidden"); $("c-done").textContent = text;
+  $("c-count").textContent = `You've helped with ${helped} song${helped === 1 ? "" : "s"}. Thank you!`;
+  showLeft();
+}
+function answer(name) {
+  send(name); helped++; localStorage.setItem("ragam-web-helped", helped);
+  settle(name === "NONE" ? "Sent: not usable ✓" : `Sent: ${name} ✓`);
+}
+
+function revealCheck(typed) {
+  answered = true;
+  const known = [...new Set(Object.values(names))];
+  const guess = typed.trim() ? recognise(typed, known.concat([round.title_ragam])) : null;
+  const agree = guess && spell(guess) === spell(round.title_ragam);
+  $("guess-form").classList.add("hidden"); $("guess-actions").classList.add("hidden");
+  $("c-result").className = "result " + (agree ? "good" : "neutral");
+  $("c-said").textContent = agree ? "You agree with the title." : guess ? `You said ${guess}.` : "You skipped.";
+  $("c-big").textContent = agree ? `It's ${round.title_ragam}` : `The title says ${round.title_ragam}`;
+  $("c-title").textContent = `Yes, it's ${round.title_ragam}`; $("c-title").onclick = () => answer(round.title_ragam);
+  $("c-yours").classList.toggle("hidden", !guess || agree);
+  if (guess && !agree) { $("c-yours").textContent = `It's ${guess}`; $("c-yours").onclick = () => answer(guess); }
+  $("c-ask").classList.remove("hidden"); $("c-done").classList.add("hidden"); $("c-other").value = "";
+  if (agree) answer(round.title_ragam);
+  const clean = s => s.replace(/[<>&]/g, "");
+  $("c-meta").innerHTML = [round.title, round.channel].filter(Boolean).map(clean).join(" · ") +
+                          ` · <a href="${round.link}" target="_blank" rel="noopener">hear it on YouTube</a>`;
+  $("c-bars").innerHTML = round.computer.length ? round.computer.slice(0, 3).map(([r, c]) => `
+    <div class="row ${spell(r) === spell(round.title_ragam) ? "answer" : ""}">
+      <span>${r}</span><div class="fill" style="width:${Math.max(2, c * 100)}%"></div>
+      <span class="pct">${Math.round(c * 100)}%</span></div>`).join("") : '<div class="note">Too little singing to tell.</div>';
+  $("c-count").textContent = helped ? `You've helped with ${helped} song${helped === 1 ? "" : "s"}. Thank you!` : "";
+  $("check-reveal").classList.remove("hidden");
+  $("c-next").focus();
+}
+
+async function playSealed(path) {
+  const sound = await open(path);
+  if (blobUrl) URL.revokeObjectURL(blobUrl);
+  blobUrl = URL.createObjectURL(new Blob([sound], {type: "audio/mp4"}));
+  audio.src = blobUrl; audio.play().catch(() => {});
+}
+
 async function next() {
   $("error").textContent = "";
+  if (mode === "help") return nextCheck();
   const p = playing();
   if (!p.length) { $("error").textContent = "Choose at least one ragam (⚙︎)."; return; }
   // Pick the ragam first, so ragams with many songs don't come up more often.
@@ -270,16 +399,14 @@ async function next() {
   seen.add(round.clip); answered = false;
   $("reveal").classList.add("hidden");
   $("guess-form").classList.remove("hidden"); $("guess-actions").classList.remove("hidden");
-  $("guess").value = ""; $("guess").focus();
+  $("guess").value = ""; $("guess").setAttribute("list", "names"); $("guess").focus();
   $("kind").textContent = `One of ${p.length} ragams.`;
-  const sound = await open(`clips/${round.clip}.bin`);
-  if (blobUrl) URL.revokeObjectURL(blobUrl);
-  blobUrl = URL.createObjectURL(new Blob([sound], {type: "audio/mp4"}));
-  audio.src = blobUrl; audio.play().catch(() => {});
+  await playSealed(`clips/${round.clip}.bin`);
 }
 
 function reveal(typed) {
   if (!round || answered) return;
+  if (mode === "help") return revealCheck(typed);
   answered = true;
   const p = playing(), guess = typed.trim() ? recognise(typed, p) : null, right = guess === round.ragam;
   // The computer's guesses, among the ragams in play.
@@ -311,6 +438,13 @@ $("unlock-form").onsubmit = e => { e.preventDefault(); unlock($("password").valu
 $("guess-form").onsubmit = e => { e.preventDefault(); if ($("guess").value.trim()) reveal($("guess").value); };
 $("dunno").onclick = () => reveal("");
 $("next").onclick = next;
+$("c-next").onclick = next;
+$("c-none").onclick = () => answer("NONE");
+$("c-skip").onclick = () => settle("Skipped.");
+$("c-other-form").onsubmit = e => { e.preventDefault(); const t = $("c-other").value.trim(); if (t) answer(recognise(t, [...new Set(Object.values(names))])); };
+$("mode-play").onclick = () => setMode("play");
+$("mode-help").onclick = () => setMode("help");
+$("who-form").onsubmit = e => { e.preventDefault(); const n = $("who-name").value.trim(); if (n) { localStorage.setItem("ragam-web-name", n); setMode("help"); } };
 $("play").onclick = () => audio.paused ? audio.play() : audio.pause();
 $("replay").onclick = () => { audio.currentTime = 0; audio.play(); };
 $("bar").onclick = e => { const r = $("bar").getBoundingClientRect(); audio.currentTime = (e.clientX - r.left) / r.width * audio.duration; };
