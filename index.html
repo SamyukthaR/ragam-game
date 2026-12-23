@@ -353,16 +353,16 @@ function setMode(m) {
 async function nextCheck() {
   const left = waiting();
   if (!left.length) { $("error").textContent = "You've heard every song waiting to be checked. Thank you!"; audio.removeAttribute("src"); return; }
-  // Pick the ragam first, so every ragam gets heard, not just the ones with the most songs.
+  // Songs nobody has named come first. Then pick the ragam, so every ragam gets heard, not just the ones with the most songs.
   const ragams = [...new Set(left.map(c => c.title_ragam))];
-  const ragam = ragams[Math.floor(Math.random() * ragams.length)];
+  const ragam = ragams.includes("") ? "" : ragams[Math.floor(Math.random() * ragams.length)];
   const pool = left.filter(c => c.title_ragam === ragam);
   round = pool[Math.floor(Math.random() * pool.length)];
   answered = false;
   $("check-reveal").classList.add("hidden");
   $("guess-form").classList.remove("hidden"); $("guess-actions").classList.remove("hidden");
   $("guess").value = ""; $("guess").setAttribute("list", "all-names"); $("guess").focus();
-  $("kind").textContent = `A song from YouTube. What do you hear? (${left.length} waiting)`;
+  $("kind").textContent = `${round.where === "listening" ? "A song from an old concert recording" : "A song from YouTube"}. What do you hear? (${left.length} waiting)`;
   await playSealed(`checks/${round.clip}.bin`);
 }
 
@@ -387,12 +387,14 @@ function answer(name) {
 function revealCheck(typed) {
   answered = true;
   const known = [...new Set(Object.values(names))];
-  const guess = typed.trim() ? recognise(typed, known.concat([round.title_ragam])) : null;
-  const agree = guess && spell(guess) === spell(round.title_ragam);
+  const guess = typed.trim() ? recognise(typed, known.concat(round.title_ragam ? [round.title_ragam] : [])) : null;
+  const agree = guess && round.title_ragam && spell(guess) === spell(round.title_ragam);
+  const source = round.where === "listening" ? "Our guess was" : "The title says";
   $("guess-form").classList.add("hidden"); $("guess-actions").classList.add("hidden");
   $("c-result").className = "result " + (agree ? "good" : "neutral");
-  $("c-said").textContent = agree ? "You agree with the title." : guess ? `You said ${guess}.` : "You skipped.";
-  $("c-big").textContent = agree ? `It's ${round.title_ragam}` : `The title says ${round.title_ragam}`;
+  $("c-said").textContent = agree ? `You agree with ${round.where === "listening" ? "our guess" : "the title"}.` : guess ? `You said ${guess}.` : "You skipped.";
+  $("c-big").textContent = agree ? `It's ${round.title_ragam}` : round.title_ragam ? `${source} ${round.title_ragam}` : "Nobody has named this one yet";
+  $("c-title").classList.toggle("hidden", !round.title_ragam);
   $("c-title").textContent = `Yes, it's ${round.title_ragam}`; $("c-title").onclick = () => answer(round.title_ragam);
   $("c-yours").classList.toggle("hidden", !guess || agree);
   if (guess && !agree) { $("c-yours").textContent = `It's ${guess}`; $("c-yours").onclick = () => answer(guess); }
@@ -400,7 +402,7 @@ function revealCheck(typed) {
   if (agree) answer(round.title_ragam);
   const clean = s => s.replace(/[<>&]/g, "");
   $("c-meta").innerHTML = [round.title, round.channel].filter(Boolean).map(clean).join(" · ") +
-                          ` · <a href="${round.link}" target="_blank" rel="noopener">hear it on YouTube</a>`;
+                          (round.link ? ` · <a href="${round.link}" target="_blank" rel="noopener">hear it on YouTube</a>` : "");
   $("c-bars").innerHTML = round.computer.length ? round.computer.slice(0, 3).map(([r, c]) => `
     <div class="row ${spell(r) === spell(round.title_ragam) ? "answer" : ""}">
       <span>${r}</span><div class="fill" style="width:${Math.max(2, c * 100)}%"></div>

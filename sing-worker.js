@@ -4,7 +4,8 @@
 // with the same numbers. Each function names the Python it copies, so a change
 // there should be made here too.
 //   1. the melody, with Essentia's Melodia (the same C++ code as the Python, built for browsers)
-//   2. Sa, with Essentia's TonicIndianArtMusic, then nudged (core/tonic.py)
+//   2. Sa, with Essentia's TonicIndianArtMusic, which hears the tanpura, and from the voice
+//      alone for when there is none (core/tonic.py best_sa, core/voice_sa.py), then nudged
 //   3. notes (core/notes.py)
 //   4. snippets and movement pictures, every 30 seconds (game/features.py, game/movement.py)
 //   5. the two trained opinions, averaged (game/train.py, game/identify.py)
@@ -129,8 +130,85 @@ function fineTune(values, tonic, furthest = 40) {
   }
   return tonic * 2 ** (median(ties) / 1200);
 }
-function findSa(audio, hz) {
-  // estimate_tonic: listen at a few spots in a long recording, one for a short one, then most_agreed and fine_tune
+// ---- 2b. Sa from the voice alone (core/voice_sa.py; its weights come with the model) ----
+const REF = 55, LOWEST = 90, HIGHEST = 400, SA_STEP = 10, HELD_FOR = 5, HELD_WITHIN = 30, FEWEST_HELD = 100;
+const DRONE = -35, TRUST_WITH_DRONE = 6, TRUST_WITHOUT = 2;
+function absolute(values) {
+  const cents = new Float64Array(values.length);
+  for (let i = 0; i < values.length; i++) cents[i] = values[i] > 0 ? 1200 * Math.log2(values[i] / REF) : NaN;
+  return cents;
+}
+function held(cents) {
+  // frames where the pitch stays within HELD_WITHIN cents for HELD_FOR frames either side
+  const out = [];
+  for (let i = 0; i < cents.length; i++) {
+    if (isNaN(cents[i])) continue;
+    let still = true;
+    for (let lag = 1; lag <= HELD_FOR && still; lag++)
+      for (const j of [i + lag, i - lag])
+        if (!(j >= 0 && j < cents.length && Math.abs(cents[j] - cents[i]) < HELD_WITHIN)) { still = false; break; }
+    if (still) out.push(cents[i]);
+  }
+  return out;
+}
+function possibleSas() {
+  const low = 1200 * Math.log2(LOWEST / REF), high = 1200 * Math.log2(HIGHEST / REF), start = Math.ceil(low / SA_STEP) * SA_STEP;
+  return Array.from({length: Math.ceil((high - start) / SA_STEP)}, (_, i) => start + i * SA_STEP);
+}
+const BELL = Array.from({length: 11}, (_, k) => Math.exp(-0.5 * ((k - 5) / 2) ** 2));
+function octavePicture(stillCents, sa) {
+  const counts = new Array(120).fill(0);
+  for (const c of stillCents) counts[Math.min(119, Math.floor(pyMod(c - sa, 1200) / SA_STEP))]++;
+  const blurred = counts.map((_, i) => { let v = 0; for (let k = 0; k < 11; k++) v += counts[pyMod(i + k - 5, 120)] * BELL[k]; return v; });
+  const sum = blurred.reduce((a, b) => a + b, 0) + 1e-9;
+  return blurred.map(v => v / sum);
+}
+function voiceScores(values) {
+  // voice_sa.scores: [possible Sa's in Hz, how much each looks like Sa], or null with too little held singing
+  const cents = absolute(values), still = held(cents), sungCents = [...cents].filter(c => !isNaN(c));
+  if (still.length < FEWEST_HELD) return null;
+  const ranks = [5, 25, 50, 75, 95].map(p => percentile(sungCents, p)), middle = median(sungCents);
+  const sas = possibleSas(), w = model.sa.w;
+  const score = sas.map(sa => {
+    const steps = octavePicture(still, sa), spread = ranks.map(r => (r - sa) / 1200);
+    const height = sa / 1200 - 2, voice = middle / 1200 - 2;
+    const picture = [...steps, ...steps.map(Math.sqrt), ...spread, ...spread.map(x => x * x), height, height * height, voice, height * voice];
+    return picture.reduce((total, x, k) => total + x * w[k], model.sa.b);
+  });
+  return [sas.map(sa => REF * 2 ** (sa / 1200)), score];
+}
+const sameNote = (a, b) => Math.abs(pyMod(1200 * Math.log2(a / b) + 600, 1200) - 600) < 50;
+function voiceTop([sas, score], count = 3) {
+  const picks = [];
+  for (const i of score.map((v, i) => [v, i]).sort((a, b) => b[0] - a[0]).map(p => p[1])) {
+    if (!picks.some(p => Math.abs(pyMod(1200 * Math.log2(sas[i] / p) + 600, 1200) - 600) < 100)) picks.push(sas[i]);
+    if (picks.length === count) break;
+  }
+  return picks;
+}
+function droneHeard(audio, values) {
+  // voice_sa.drone_heard: are the gaps between phrases loud (a tanpura) or nearly silent?
+  const frames = Math.min(values.length, Math.floor(audio.length / HOP));
+  const gaps = [], singing = [];
+  for (let f = 0; f < frames; f++) {
+    let power = 0;
+    for (let i = f * HOP; i < (f + 1) * HOP; i++) power += audio[i] * audio[i];
+    (values[f] > 0 ? singing : gaps).push(20 * Math.log10(Math.sqrt(power / HOP) + 1e-9));
+  }
+  if (singing.length < 100 || gaps.length < 50) return true;
+  return median(gaps) - median(singing) > DRONE;
+}
+function choose([sas, score], heard, drone) {
+  // heard: Essentia's guess
+  if (!heard) return sas[score.indexOf(Math.max(...score))];
+  const bonus = drone ? TRUST_WITH_DRONE : TRUST_WITHOUT, near = sas.map(s => sameNote(s, heard));
+  let best = 0;
+  for (let i = 1; i < sas.length; i++) if (score[i] + bonus * near[i] > score[best] + bonus * near[best]) best = i;
+  return near[best] ? heard : sas[best];
+}
+
+function findSa(audio, hz, raw) {
+  // estimate_tonic: listen at a few spots in a long recording, one for a short one, then best_sa
   const EXCERPT = 180, SPOTS = 5, seconds = audio.length / RATE;
   const count = seconds > SPOTS * EXCERPT ? SPOTS : Math.max(1, Math.floor(seconds / EXCERPT));
   const guesses = [];
@@ -141,8 +219,13 @@ function findSa(audio, hz) {
     catch (e) { /* too little sound */ }
     input.delete();
   }
-  if (!guesses.length) return null;
   const SA_RANGE = [90, 400];     // Hz. Outside this it heard something other than a singer and tanpura
+  // best_sa: Essentia's guesses voted on (most_agreed), then weighed against the voice model
+  const heard = guesses.length ? mostAgreed(guesses, hz) : null, found = voiceScores(hz);
+  const tonic = found ? fineTune(hz, choose(found, heard, droneHeard(audio, raw))) : heard ? fineTune(hz, heard) : null;
+  return tonic && tonic > SA_RANGE[0] && tonic < SA_RANGE[1] ? tonic : null;
+}
+function mostAgreed(guesses, hz) {
   // most_agreed: the guess most others agree with (within 50 cents); a tie goes to the one the voice rests on more
   const votes = guesses.map(a => guesses.filter(b => Math.abs(1200 * Math.log2(a / b)) < 50).length);
   const most = Math.max(...votes);
@@ -151,23 +234,27 @@ function findSa(audio, hz) {
   const rests = t => timeOnSaAndPa(toCents(hz, fineTune(hz, t)).filter(c => !isNaN(c)), 0);
   let pick = tied[0];
   for (const t of tied) if (rests(t) > rests(pick)) pick = t;
-  const found = fineTune(hz, pick);
-  return found > SA_RANGE[0] && found < SA_RANGE[1] ? found : null;
+  return pick;
 }
 function saChoices(values, found, count = 3) {
-  // tonic.choices: the Sa found, then the notes the voice rests on most
+  // tonic.choices: the Sa found, then the voice model's next best, then the notes the voice rests on most
   const folded = [...toCents(values, found)].filter(c => !isNaN(c)).map(c => pyMod(c, 1200));
   if (!folded.length) return [found];
+  const options = [found];
+  const offer = here => {
+    if (options.length < count && options.every(o => { const d = Math.abs(1200 * Math.log2(here / o)) % 1200; return d > 150 && d < 1050; }))
+      options.push(fineTune(values, here));
+  };
+  const voice = voiceScores(values);
+  for (const here of voice ? voiceTop(voice, count) : []) offer(here);
   const counts = new Array(120).fill(0);
   for (const c of folded) counts[Math.min(119, Math.floor(c / 10))]++;
   const near = counts.map((_, i) => { let n = 0; for (let d = -5; d <= 5; d++) n += counts[pyMod(i + d, 120)]; return n; });
   const order = near.map((n, i) => [n, i]).sort((a, b) => b[0] - a[0] || b[1] - a[1]).map(p => p[1]);
-  const options = [found];
   for (const i of order) {
     let here = found * 2 ** (i * 10 / 1200);
     if (i * 10 > 600) here /= 2;
-    if (options.every(o => { const d = Math.abs(1200 * Math.log2(here / o)) % 1200; return d > 150 && d < 1050; }))
-      options.push(fineTune(values, here));
+    offer(here);
     if (options.length === count) break;
   }
   return options;
@@ -316,11 +403,11 @@ function guess(chosen) {
   const seconds = Math.round(total / RATE * 10) / 10, voice = sung();
   if (voice.filter(v => v > 0).length < 300) return {seconds, ready: false, why: "Not enough singing yet."};
   if (sa === null) {
-    sa = findSa(all(), voice);
+    sa = findSa(all(), voice, hz);
     choices = sa ? saChoices(voice, sa) : [];
   }
   const using = chosen || sa;
-  if (!using) return {seconds, ready: false, why: "Couldn't find Sa. Is the tanpura on?"};
+  if (!using) return {seconds, ready: false, why: "Couldn't find Sa yet. Keep singing, and hold Sa now and then."};
   const cents = toCents(voice, using);
   const pieces = clips(findNotes(cents));
   if (!pieces.length) return {seconds, ready: false, why: "Not enough notes yet: it needs about 20 within 30 seconds."};
@@ -343,7 +430,8 @@ function unpack(text) {
           idf: new Float32Array(bytes(raw.idf)),
           notesWeights: new Int8Array(bytes(raw.notes.weights)), notesScale: new Float32Array(bytes(raw.notes.scale)),
           notesBias: new Float32Array(bytes(raw.notes.bias)),
-          movement: raw.movement.map(m => ({weights: new Float32Array(bytes(m.weights)), bias: new Float32Array(bytes(m.bias))}))};
+          movement: raw.movement.map(m => ({weights: new Float32Array(bytes(m.weights)), bias: new Float32Array(bytes(m.bias))})),
+          sa: raw.sa};
 }
 
 function startEssentia() {
@@ -375,7 +463,9 @@ onmessage = async ({data}) => {
       catchUp();
       const result = guess(data.sa);
       const cents = toCents(sung(), result.sa || data.sa);
-      postMessage({type: "test", result, hz: Array.from(sung()), notes: findNotes(cents), foundSa: sa});
+      const voice = voiceScores(sung());
+      postMessage({type: "test", result, hz: Array.from(sung()), raw: Array.from(hz), notes: findNotes(cents), foundSa: sa,
+                   voiceScores: voice && voice[1], drone: droneHeard(all(), hz)});
     }
   } catch (e) {
     postMessage({type: "error", message: `${data.type}: ` + (typeof e === "number" ? "Essentia stopped (" + e + ")" : String(e && e.message || e))});
