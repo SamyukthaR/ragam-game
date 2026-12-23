@@ -116,7 +116,31 @@
   <nav class="modes hidden" id="modes">
     <button id="mode-play" class="on">Play</button>
     <button id="mode-help">Help train the model<span class="count" id="left"></span></button>
+    <button id="mode-sing">Sing</button>
   </nav>
+
+  <section class="card hidden" id="sing-card">
+    <div class="player">
+      <button class="play" id="rec" aria-label="Record" disabled>
+        <svg id="icon-rec" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7" fill="currentColor"/></svg>
+        <svg id="icon-stop" class="hidden" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></svg>
+      </button>
+      <div class="track">
+        <div class="bar"><div id="rec-level"></div></div>
+        <div class="times"><span id="rec-time">0:00</span><span id="rec-state">Getting ready…</span></div>
+      </div>
+    </div>
+    <div class="note">Sing an alapana or a song for half a minute or more, and the computer guesses the ragam, updating as you go.
+      A tanpura playing in the room (an app is fine) helps it find Sa. The first time, your browser asks to use the microphone.
+      Nothing you sing leaves your computer.</div>
+    <div class="note error" id="sing-error"></div>
+    <div id="sing-out" class="hidden" style="margin-top:18px">
+      <h2 id="sing-head"></h2>
+      <div id="sing-bars"></div>
+      <div class="meta" id="sing-sa" style="margin-top:12px"></div>
+      <div class="meta" id="sing-clips"></div>
+    </div>
+  </section>
 
   <section class="card hidden" id="who">
     <h2>Help train the model</h2>
@@ -205,6 +229,7 @@
   <p class="note" style="text-align:center">Recordings shared among friends for practice. Please don't pass the password on.</p>
 </main>
 
+<script src="sing.js"></script>
 <script>
 const $ = id => document.getElementById(id);
 const audio = new Audio();
@@ -242,7 +267,8 @@ async function unlock(password) {
   history.replaceState(null, "", location.pathname);      // take the password out of the address bar
   $("locked").classList.add("hidden"); $("play-card").classList.remove("hidden"); $("scores").classList.remove("hidden");
   $("all-names").innerHTML = [...new Set(Object.values(names))].sort().map(n => `<option value="${n}">`).join("");
-  if (form && checks.length) $("modes").classList.remove("hidden");
+  $("modes").classList.remove("hidden");
+  $("mode-help").classList.toggle("hidden", !(form && checks.length));
   showLeft(); showScore(); drawChips(); next();
 }
 
@@ -310,8 +336,13 @@ function showLeft() { $("left").textContent = form ? waiting().length : ""; }
 function setMode(m) {
   mode = m;
   $("mode-play").classList.toggle("on", m === "play"); $("mode-help").classList.toggle("on", m === "help");
-  $("gear").classList.toggle("hidden", m === "help"); $("settings").classList.add("hidden");
+  $("mode-sing").classList.toggle("on", m === "sing");
+  $("gear").classList.toggle("hidden", m !== "play"); $("settings").classList.add("hidden");
   $("reveal").classList.add("hidden"); $("check-reveal").classList.add("hidden");
+  $("sing-card").classList.toggle("hidden", m !== "sing");
+  if (m === "sing") {
+    audio.pause(); $("play-card").classList.add("hidden"); $("who").classList.add("hidden"); getReady(); return;
+  }
   if (m === "help" && !localStorage.getItem("ragam-web-name")) {
     $("play-card").classList.add("hidden"); $("who").classList.remove("hidden"); $("who-name").focus(); return;
   }
@@ -444,6 +475,7 @@ $("c-skip").onclick = () => settle("Skipped.");
 $("c-other-form").onsubmit = e => { e.preventDefault(); const t = $("c-other").value.trim(); if (t) answer(recognise(t, [...new Set(Object.values(names))])); };
 $("mode-play").onclick = () => setMode("play");
 $("mode-help").onclick = () => setMode("help");
+$("mode-sing").onclick = () => setMode("sing");
 $("who-form").onsubmit = e => { e.preventDefault(); const n = $("who-name").value.trim(); if (n) { localStorage.setItem("ragam-web-name", n); setMode("help"); } };
 $("play").onclick = () => audio.paused ? audio.play() : audio.pause();
 $("replay").onclick = () => { audio.currentTime = 0; audio.play(); };
@@ -461,8 +493,46 @@ audio.ontimeupdate = () => {
 };
 document.addEventListener("keydown", e => {
   if (e.key === "Escape" && round) { e.preventDefault(); audio.paused ? audio.play() : audio.pause(); }
-  if (e.key === "Enter" && answered && !["INPUT", "BUTTON"].includes(document.activeElement.tagName)) next();
+  if (e.key === "Enter" && answered && mode !== "sing" && !["INPUT", "BUTTON"].includes(document.activeElement.tagName)) next();
 });
+
+// ---- Sing: the guessing happens in sing-worker.js, in this browser ----
+let worker = null, recorder = null, singing = false;
+function getReady() {
+  if (worker) return;
+  worker = new Worker("sing-worker.js");
+  worker.onmessage = ({data}) => {
+    if (data.type === "ready") { $("rec").disabled = false; $("rec-state").textContent = "Press to sing"; }
+    if (data.type === "guess") {
+      showSung(data.result, data.final, hz => worker.postMessage({type: "sa", hz}));
+      if (data.final) $("rec-state").textContent = "Press to sing again";
+    }
+    if (data.type === "error") $("sing-error").textContent = "Something went wrong: " + data.message;
+  };
+  worker.onerror = e => { $("sing-error").textContent = "Couldn't start the guesser: " + (e.message || "is the internet on?"); };
+  open("model.bin").then(model => worker.postMessage({type: "model", model}, [model]));
+}
+$("rec").onclick = async () => {
+  $("sing-error").textContent = "";
+  if (singing) {
+    singing = false;
+    recorder.stop();
+    worker.postMessage({type: "stop"});
+    $("icon-rec").classList.remove("hidden"); $("icon-stop").classList.add("hidden");
+    $("rec-state").textContent = "Guessing…"; $("rec-level").style.width = "0";
+    return;
+  }
+  recorder = new Recorder({
+    onPiece: samples => worker.postMessage({type: "piece", samples}, [samples.buffer]),
+    onLevel: (peak, seconds) => { $("rec-level").style.width = `${singMeter(peak)}%`; $("rec-time").textContent = singClock(seconds); }});
+  try { await recorder.start(); }
+  catch (e) { $("sing-error").textContent = "The microphone isn't available. Allow it for this page and try again."; return; }
+  singing = true;
+  worker.postMessage({type: "start"});
+  $("sing-out").classList.add("hidden");
+  $("icon-rec").classList.add("hidden"); $("icon-stop").classList.remove("hidden");
+  $("rec-state").textContent = "Listening… press to stop";
+};
 
 // A link ending in #password opens the game straight away; so does a password used here before.
 const given = decodeURIComponent(location.hash.slice(1)) || localStorage.getItem("ragam-web-password");
