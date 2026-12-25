@@ -450,6 +450,7 @@ function revealCheck(typed) {
   $("c-next").focus();
 }
 
+let justOpened = true;
 async function playSealed(path) {
   let sound;
   try { sound = await open(path); }
@@ -460,7 +461,9 @@ async function playSealed(path) {
   }
   if (blobUrl) URL.revokeObjectURL(blobUrl);
   blobUrl = URL.createObjectURL(new Blob([sound], {type: "audio/mp4"}));
-  audio.src = blobUrl; audio.play().catch(() => {});
+  audio.src = blobUrl;
+  if (justOpened) justOpened = false;     // the first clip after opening waits for Play: no sudden sound
+  else audio.play().catch(() => {});
 }
 
 async function next() {
