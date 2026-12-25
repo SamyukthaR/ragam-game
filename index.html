@@ -277,14 +277,17 @@ let chosen = new Set(JSON.parse(localStorage.getItem("ragam-web-chosen") || "[]"
 // ---- The lock: the password becomes a key (PBKDF2), which opens each file (AES-GCM). ----
 const bytes = b64 => Uint8Array.from(atob(b64), c => c.charCodeAt(0));
 async function keyFrom(password, field = "salt") {
-  const lock = await (await fetch("lock.json")).json();
+  const lock = await (await fetch("lock.json", {cache: "no-store"})).json();      // never a copy from before an update
   if (!lock[field]) throw new Error("no such lock");
   const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveKey"]);
   return crypto.subtle.deriveKey({name: "PBKDF2", salt: bytes(lock[field]), iterations: lock.rounds, hash: "SHA-256"},
                                  base, {name: "AES-GCM", length: 256}, false, ["decrypt"]);
 }
 async function open(path, withKey = key) {
-  const sealed = new Uint8Array(await (await fetch(path)).arrayBuffer());
+  // Clips never change. Everything else (the answers, me.bin, the model) is fetched fresh when online,
+  // so it always matches lock.json; offline, sw.js hands back the saved copy.
+  const fixed = /^(clips|checks)\//.test(path);
+  const sealed = new Uint8Array(await (await fetch(path, fixed ? {} : {cache: "no-store"})).arrayBuffer());
   return crypto.subtle.decrypt({name: "AES-GCM", iv: sealed.slice(0, 12)}, withKey, sealed.slice(12));
 }
 const text = buffer => new TextDecoder().decode(buffer);
@@ -560,7 +563,7 @@ function reveal(typed) {
   $("next").focus();
 }
 
-$("unlock-form").onsubmit = e => { e.preventDefault(); unlock($("password").value); };
+$("unlock-form").onsubmit = e => { e.preventDefault(); unlock($("password").value.trim()); };
 $("guess-form").onsubmit = e => { e.preventDefault(); if ($("guess").value.trim()) reveal($("guess").value); };
 $("dunno").onclick = () => reveal("");
 $("next").onclick = next;
