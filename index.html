@@ -96,6 +96,7 @@
   .choices .wide { display: flex; gap: 8px; flex: 1 1 100%; }
   .done { color: var(--good); font-weight: 600; margin: 4px 0 16px; }
   .hidden { display: none !important; }
+  body:not(.mine) .only-mine { display: none !important; }
   .error { color: var(--bad); }
   kbd { font: 12px ui-monospace, monospace; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 4px; }
   @media (max-width: 520px) { .row { grid-template-columns: 110px 1fr 40px; } header { flex-wrap: wrap; } }
@@ -130,6 +131,9 @@
   </nav>
   <div class="offline hidden" id="offline">
     <button id="save-offline">Save for offline</button>
+    <button class="only-mine" id="send-home">Send to my computer</button>
+    <button class="only-mine primary hidden" id="share-home">Share the file ↗</button>
+    <button class="only-mine link hidden" id="clear-home">They arrived: clear them from this phone</button>
     <span class="note" id="offline-state"></span>
   </div>
 
@@ -153,6 +157,13 @@
       <div id="sing-bars"></div>
       <div class="meta" id="sing-sa" style="margin-top:12px"></div>
       <div class="meta" id="sing-clips"></div>
+    </div>
+    <div class="flag only-mine hidden" id="teach">
+      <label for="teach-ragam">What is it really? It learns from this once you send it to your computer and run game.phone there</label>
+      <input type="text" id="teach-ragam" list="all-names" placeholder="e.g. Sahana">
+      <label for="teach-singer">Who's singing (optional)</label>
+      <input type="text" id="teach-singer" placeholder="me">
+      <div class="actions"><span class="saved" id="teach-saved"></span><button id="teach-save">Teach it</button></div>
     </div>
   </section>
 
@@ -212,7 +223,15 @@
     <div class="meta" id="meta"></div>
     <h2>The computer's guess</h2>
     <div id="bars"></div>
-    <div class="actions"><span class="note">The computer never heard this concert while learning.</span>
+    <div class="flag hidden" id="flag">
+      <label for="really">What ragam is it really?</label>
+      <input type="text" id="really" list="all-names" placeholder="Leave empty if you're not sure">
+      <label for="flag-note">Anything else (optional)</label>
+      <input type="text" id="flag-note" placeholder="e.g. it's an alapana of the next song">
+      <div class="actions"><span class="saved" id="flag-saved"></span><button id="flag-save">Save for checking</button></div>
+    </div>
+    <div class="actions"><span class="note">The computer never heard this concert while learning.
+      <button class="link only-mine" id="flag-open">This label looks wrong</button></span>
       <button class="primary" id="next">Next clip →</button></div>
   </section>
   <section class="card hidden" id="check-reveal">
@@ -240,7 +259,8 @@
     <div class="actions"><span class="note" id="c-count"></span><button class="primary" id="c-next">Next song →</button></div>
   </section>
   <datalist id="all-names"></datalist>
-  <p class="note" style="text-align:center">Recordings shared among friends for practice. Please don't pass the password on.</p>
+  <p class="note" style="text-align:center">Recordings shared among friends for practice. Please don't pass the password on.
+    <button class="link hidden" id="relock">Use another password</button></p>
 </main>
 
 <script src="sing.js"></script>
@@ -248,6 +268,7 @@
 const $ = id => document.getElementById(id);
 const audio = new Audio();
 let key, all, names = {}, round = null, answered = false, seen = new Set(), blobUrl = null;
+let mine = null, myKey = null;      // your own version: what me.bin holds, and the key that opens it
 let checks = [], form = null, mode = "play", helped = Number(localStorage.getItem("ragam-web-helped") || 0);
 let done = new Set(JSON.parse(localStorage.getItem("ragam-web-done") || "[]"));
 let score = JSON.parse(localStorage.getItem("ragam-web-score") || '{"you":0,"computer":0,"rounds":0}');
@@ -255,22 +276,36 @@ let chosen = new Set(JSON.parse(localStorage.getItem("ragam-web-chosen") || "[]"
 
 // ---- The lock: the password becomes a key (PBKDF2), which opens each file (AES-GCM). ----
 const bytes = b64 => Uint8Array.from(atob(b64), c => c.charCodeAt(0));
-async function keyFrom(password) {
+async function keyFrom(password, field = "salt") {
   const lock = await (await fetch("lock.json")).json();
+  if (!lock[field]) throw new Error("no such lock");
   const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveKey"]);
-  return crypto.subtle.deriveKey({name: "PBKDF2", salt: bytes(lock.salt), iterations: lock.rounds, hash: "SHA-256"},
+  return crypto.subtle.deriveKey({name: "PBKDF2", salt: bytes(lock[field]), iterations: lock.rounds, hash: "SHA-256"},
                                  base, {name: "AES-GCM", length: 256}, false, ["decrypt"]);
 }
-async function open(path) {
+async function open(path, withKey = key) {
   const sealed = new Uint8Array(await (await fetch(path)).arrayBuffer());
-  return crypto.subtle.decrypt({name: "AES-GCM", iv: sealed.slice(0, 12)}, key, sealed.slice(12));
+  return crypto.subtle.decrypt({name: "AES-GCM", iv: sealed.slice(0, 12)}, withKey, sealed.slice(12));
+}
+const text = buffer => new TextDecoder().decode(buffer);
+async function openBook(password) {
+  mine = null; myKey = null;
+  try {
+    key = await keyFrom(password);
+    return JSON.parse(text(await open("rounds.bin")));
+  } catch (e) {
+    // Your own password opens me.bin instead, which holds friends' key as well.
+    myKey = await keyFrom(password, "my_salt");
+    mine = JSON.parse(text(await open("me.bin", myKey)));
+    key = await crypto.subtle.importKey("raw", bytes(mine.key), "AES-GCM", false, ["decrypt"]);
+    return JSON.parse(text(await open("rounds.bin")));
+  }
 }
 
 async function unlock(password) {
   $("unlock-error").textContent = "Opening…";
   try {
-    key = await keyFrom(password);
-    const book = JSON.parse(new TextDecoder().decode(await open("rounds.bin")));
+    const book = await openBook(password);
     all = book.rounds; names = book.names; checks = book.checks || []; form = book.form;
   } catch (e) {
     $("unlock-error").textContent = "That password didn't work.";
@@ -281,8 +316,9 @@ async function unlock(password) {
   history.replaceState(null, "", location.pathname);      // take the password out of the address bar
   $("locked").classList.add("hidden"); $("play-card").classList.remove("hidden"); $("scores").classList.remove("hidden");
   $("all-names").innerHTML = [...new Set(Object.values(names))].sort().map(n => `<option value="${n}">`).join("");
-  $("modes").classList.remove("hidden");
-  $("mode-help").classList.toggle("hidden", !(form && checks.length));
+  $("modes").classList.remove("hidden"); $("relock").classList.remove("hidden");
+  document.body.classList.toggle("mine", !!mine);
+  $("mode-help").classList.toggle("hidden", !((form || mine) && checks.length));
   $("offline").classList.toggle("hidden", !("caches" in window));
   showLeft(); showScore(); drawChips(); next(); offlineState(); flush();
 }
@@ -346,7 +382,7 @@ function drawChips() {
 
 // ---- Helping: say what a YouTube song really is. Answers go to a Google Form. ----
 function waiting() { return checks.filter(c => !done.has(c.video)); }
-function showLeft() { $("left").textContent = form ? waiting().length : ""; }
+function showLeft() { $("left").textContent = form || mine ? waiting().length : ""; }
 
 function setMode(m) {
   mode = m;
@@ -358,7 +394,7 @@ function setMode(m) {
   if (m === "sing") {
     audio.pause(); $("play-card").classList.add("hidden"); $("who").classList.add("hidden"); getReady(); return;
   }
-  if (m === "help" && !localStorage.getItem("ragam-web-name")) {
+  if (m === "help" && !mine && !localStorage.getItem("ragam-web-name")) {
     $("play-card").classList.add("hidden"); $("who").classList.remove("hidden"); $("who-name").focus(); return;
   }
   $("who").classList.add("hidden"); $("play-card").classList.remove("hidden");
@@ -417,7 +453,14 @@ function settle(text) {
   showLeft();
 }
 function answer(name) {
-  send(name); helped++; localStorage.setItem("ragam-web-helped", helped);
+  helped++; localStorage.setItem("ragam-web-helped", helped);
+  if (mine) {      // your answer decides, as in the local game: it waits on the phone for game.phone
+    keep({id: `check-${round.video}`, kind: "check", video: round.video, ragam: name, said: round.said || "",
+          title_ragam: round.title_ragam, title: round.title, when: stamp()});
+    settle(name === "NONE" ? "Kept on this phone: not usable ✓" : `Kept on this phone: ${name} ✓`);
+    return;
+  }
+  send(name);
   const how = navigator.onLine ? "Sent" : "Saved, and sent when you're back online";
   settle(name === "NONE" ? `${how}: not usable ✓` : `${how}: ${name} ✓`);
 }
@@ -427,6 +470,7 @@ function revealCheck(typed) {
   const known = [...new Set(Object.values(names))];
   const guess = typed.trim() ? recognise(typed, known.concat(round.title_ragam ? [round.title_ragam] : [])) : null;
   const agree = guess && round.title_ragam && spell(guess) === spell(round.title_ragam);
+  round.said = guess || "";
   const source = round.where === "listening" ? "Our guess was" : "The title says";
   $("guess-form").classList.add("hidden"); $("guess-actions").classList.add("hidden");
   $("c-result").className = "result " + (agree ? "good" : "neutral");
@@ -510,6 +554,8 @@ function reveal(typed) {
       <span>${r}</span><div class="fill" style="width:${Math.max(2, c * 100)}%"></div>
       <span class="pct">${Math.round(c * 100)}%</span></div>`).join("")
     : '<div class="note">None of the computer\'s top guesses are among the ragams you chose.</div>';
+  $("flag").classList.add("hidden"); $("flag-saved").textContent = "";
+  $("really").value = ""; $("flag-note").value = "";
   $("reveal").classList.remove("hidden");
   $("next").focus();
 }
@@ -527,6 +573,14 @@ $("mode-help").onclick = () => setMode("help");
 $("mode-sing").onclick = () => setMode("sing");
 $("who-form").onsubmit = e => { e.preventDefault(); const n = $("who-name").value.trim(); if (n) { localStorage.setItem("ragam-web-name", n); setMode("help"); } };
 $("play").onclick = () => audio.paused ? audio.play() : audio.pause();
+$("flag-open").onclick = () => { $("flag").classList.toggle("hidden"); $("really").focus(); };
+$("flag-save").onclick = async () => {
+  const from = mine.rounds[round.clip] || {};
+  await keep({id: `flag-${round.clip}`, kind: "flag", when: stamp(), labelled: round.ragam,
+              you_say: $("really").value.trim(), note: $("flag-note").value.trim(), source: from.source || "",
+              concert: round.concert, title: round.title, at: round.at, link: round.link || "", audio: from.audio || ""});
+  $("flag-saved").textContent = "Kept on this phone, to look at later.";
+};
 $("replay").onclick = () => { audio.currentTime = 0; audio.play(); };
 $("bar").onclick = e => { const r = $("bar").getBoundingClientRect(); audio.currentTime = (e.clientX - r.left) / r.width * audio.duration; };
 $("gear").onclick = () => $("settings").classList.toggle("hidden");
@@ -547,6 +601,7 @@ document.addEventListener("keydown", e => {
 
 // ---- Sing: the guessing happens in sing-worker.js, in this browser ----
 let worker = null, recorder = null, singing = false;
+let takes = [], sungSa = null, sungId = null;      // your version: the recording so far and its Sa, to teach it
 function getReady() {
   if (worker) return;
   worker = new Worker("sing-worker.js");
@@ -555,6 +610,7 @@ function getReady() {
     if (data.type === "guess") {
       showSung(data.result, data.final, hz => worker.postMessage({type: "sa", hz}));
       if (data.final) $("rec-state").textContent = "Press to sing again";
+      if (data.final && mine) { sungSa = data.result.ready ? data.result.sa : null; $("teach").classList.remove("hidden"); }
     }
     if (data.type === "error") $("sing-error").textContent = "Something went wrong: " + data.message;
   };
@@ -572,15 +628,91 @@ $("rec").onclick = async () => {
     return;
   }
   recorder = new Recorder({
-    onPiece: samples => worker.postMessage({type: "piece", samples}, [samples.buffer]),
+    onPiece: samples => { if (mine) takes.push(samples.slice()); worker.postMessage({type: "piece", samples}, [samples.buffer]); },
     onLevel: (peak, seconds) => { $("rec-level").style.width = `${singMeter(peak)}%`; $("rec-time").textContent = singClock(seconds); }});
   try { await recorder.start(); }
   catch (e) { $("sing-error").textContent = "The microphone isn't available. Allow it for this page and try again."; return; }
   singing = true;
+  takes = []; sungSa = null; sungId = `sung-phone-${stamp().replace(/[: ]/g, "-")}`;
+  $("teach").classList.add("hidden"); $("teach-saved").textContent = "";
   worker.postMessage({type: "start"});
   $("sing-out").classList.add("hidden");
   $("icon-rec").classList.add("hidden"); $("icon-stop").classList.remove("hidden");
   $("rec-state").textContent = "Listening… press to stop";
+};
+
+$("teach-save").onclick = async () => {
+  const ragam = $("teach-ragam").value.trim();
+  if (!ragam) return;
+  if (!sungSa || !takes.length) {
+    $("teach-saved").textContent = "Nothing to teach yet: it needs a recording with enough singing to find Sa."; return;
+  }
+  await keep({id: sungId, kind: "sung", file: `${sungId}.wav`, ragam, sa: sungSa, singer: $("teach-singer").value.trim(),
+              when: stamp(), wav: wavFile(takes, SING_RATE)});
+  $("teach-saved").textContent = `Kept as ${ragam}, with Sa ${sungSa.toFixed(1)} Hz. Send it to your computer to teach it.`;
+  offlineState();
+};
+
+// A recording as a WAV file: a 44-byte header, then each sample as a 16-bit whole number.
+function wavFile(pieces, rate) {
+  const count = pieces.reduce((n, p) => n + p.length, 0), out = new DataView(new ArrayBuffer(44 + 2 * count));
+  const word = (at, s) => [...s].forEach((c, i) => out.setUint8(at + i, c.charCodeAt(0)));
+  word(0, "RIFF"); out.setUint32(4, 36 + 2 * count, true); word(8, "WAVE"); word(12, "fmt ");
+  out.setUint32(16, 16, true); out.setUint16(20, 1, true); out.setUint16(22, 1, true);     // plain PCM, one channel
+  out.setUint32(24, rate, true); out.setUint32(28, 2 * rate, true); out.setUint16(32, 2, true); out.setUint16(34, 16, true);
+  word(36, "data"); out.setUint32(40, 2 * count, true);
+  let at = 44;
+  for (const p of pieces) for (const v of p) { out.setInt16(at, Math.max(-1, Math.min(1, v)) * 32767, true); at += 2; }
+  return new Blob([out.buffer], {type: "audio/wav"});
+}
+
+// ---- Your version keeps what you do on this phone (IndexedDB), until you send it home ----
+const stamp = () => { const d = new Date(), z = n => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())} ${z(d.getHours())}:${z(d.getMinutes())}:${z(d.getSeconds())}`; };
+function kept(how, work) {
+  return new Promise((done, failed) => {
+    const asked = indexedDB.open("ragam-mine", 1);
+    asked.onupgradeneeded = () => asked.result.createObjectStore("kept", {keyPath: "id"});
+    asked.onerror = () => failed(asked.error);
+    asked.onsuccess = () => {
+      const store = asked.result.transaction("kept", how).objectStore("kept"), request = work(store);
+      request.onsuccess = () => done(request.result); request.onerror = () => failed(request.error);
+    };
+  });
+}
+const keep = item => kept("readwrite", store => store.put(item)).then(() => offlineState());
+const keptAll = () => kept("readonly", store => store.getAll());
+const forget = id => kept("readwrite", store => store.delete(id));
+
+let homeFile = null, homeIds = [];
+function asText(blob) {      // a recording as base64 text, to go inside the file
+  return new Promise(done => { const r = new FileReader(); r.onload = () => done(r.result.split(",")[1]); r.readAsDataURL(blob); });
+}
+$("send-home").onclick = async () => {
+  // Making the file takes a moment, and a phone only shares straight after a tap, so this takes two taps.
+  const items = await keptAll();
+  if (!items.length) { offlineState("Nothing to send yet."); return; }
+  offlineState("Making the file…");
+  const parts = [];
+  for (const item of items) parts.push(JSON.stringify(item.wav ? {...item, wav: await asText(item.wav)} : item));
+  homeIds = items.map(i => i.id);
+  const name = `ragam-from-phone-${stamp().replace(/[: ]/g, "-")}.json`;
+  homeFile = new File(["[" + parts.join(",\n") + "]"], name, {type: "application/json"});
+  $("send-home").classList.add("hidden"); $("share-home").classList.remove("hidden");
+  offlineState(`${name}: ${items.length} thing${items.length === 1 ? "" : "s"}, ${(homeFile.size / 1e6).toFixed(1)} MB. AirDrop it to your Mac.`);
+};
+$("share-home").onclick = async () => {
+  try {
+    if (navigator.canShare && navigator.canShare({files: [homeFile]})) await navigator.share({files: [homeFile]});
+    else { const a = document.createElement("a"); a.href = URL.createObjectURL(homeFile); a.download = homeFile.name; a.click(); }
+  } catch (e) { if (e.name === "AbortError") return; offlineState("Couldn't share it: " + e.message); return; }
+  $("share-home").classList.add("hidden"); $("send-home").classList.remove("hidden"); $("clear-home").classList.remove("hidden");
+  offlineState("On your Mac, run: uv run python -m game.phone");
+};
+$("clear-home").onclick = async () => {
+  for (const id of homeIds) await forget(id);
+  $("clear-home").classList.add("hidden");
+  offlineState(`Cleared ${homeIds.length} from this phone.`);
 };
 
 // ---- Offline: "Save for offline" keeps every file of the site on this phone; sw.js hands them back. ----
@@ -589,14 +721,17 @@ if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catc
 
 async function offlineState(text) {
   const state = $("offline-state"), waitingToSend = outbox().length;
-  const sending = waitingToSend ? ` ${waitingToSend} answer${waitingToSend === 1 ? "" : "s"} waiting to send.` : "";
+  let sending = waitingToSend ? ` ${waitingToSend} answer${waitingToSend === 1 ? "" : "s"} waiting to send.` : "";
   if (text) { state.textContent = text + sending; return; }
   const saved = localStorage.getItem("ragam-web-offline");
+  const keeping = mine ? (await keptAll().catch(() => [])).length : 0;
+  if (keeping) sending += ` ${keeping} thing${keeping === 1 ? "" : "s"} kept to send to your computer.`;
   if (!navigator.onLine) { state.textContent = (saved ? "Offline: playing from this phone." : "Offline.") + sending; return; }
   try {
     const list = await (await fetch("offline.json", {cache: "no-store"})).json();
-    state.textContent = (saved === list.build ? "Saved on this phone ✓" : saved ? `New songs to save (${list.megabytes} MB in all).`
-                         : `About ${list.megabytes} MB, over wifi.`) + sending;
+    const size = mine ? list.my_megabytes : list.megabytes, build = list.build + (mine ? "-mine" : "");
+    state.textContent = (saved === build ? "Saved on this phone ✓" : saved ? `New songs to save (${size} MB in all).`
+                         : `About ${size} MB, over wifi.`) + sending;
   } catch (e) { state.textContent = sending.trim(); }
 }
 
@@ -606,6 +741,7 @@ async function saveOffline() {
   try {
     if (navigator.storage && navigator.storage.persist) await navigator.storage.persist();    // please don't clear it
     const list = await (await fetch("offline.json", {cache: "no-store"})).json();
+    if (mine) list.files = list.files.concat(list.mine || []);
     const cache = await caches.open(SAVED), base = new URL("./", location.href);
     const where = file => new URL(file, base).href;
     const wanted = new Set(list.files.map(where));
@@ -631,13 +767,17 @@ async function saveOffline() {
       }
     }));
     if (failed) offlineState(`${failed} files didn't download. Press Save again to finish.`);
-    else { localStorage.setItem("ragam-web-offline", list.build); offlineState(`Saved on this phone ✓ (${list.megabytes} MB)`); }
+    else {
+      localStorage.setItem("ragam-web-offline", list.build + (mine ? "-mine" : ""));
+      offlineState(`Saved on this phone ✓ (${mine ? list.my_megabytes : list.megabytes} MB)`);
+    }
   } catch (e) {
     offlineState(e.name === "QuotaExceededError" ? "Not enough room on this phone." : "Couldn't save. Are you online?");
   }
   button.disabled = false;
 }
 $("save-offline").onclick = saveOffline;
+$("relock").onclick = () => { localStorage.removeItem("ragam-web-password"); location.replace(location.pathname); };
 window.addEventListener("offline", () => offlineState());
 
 // A link ending in #password opens the game straight away; so does a password used here before.
