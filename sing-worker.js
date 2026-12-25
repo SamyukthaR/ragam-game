@@ -18,8 +18,12 @@
 // otherwise be read as a melody.
 
 var exports = {};      // Essentia's browser build expects a module system; this is enough
-importScripts("https://cdn.jsdelivr.net/npm/essentia.js@0.1.3/dist/essentia-wasm.umd.js",
-              "https://cdn.jsdelivr.net/npm/essentia.js@0.1.3/dist/essentia.js-core.umd.js");
+try {          // the website's own copy, saved with the rest for offline (game/essentia)
+  importScripts("essentia/essentia-wasm.umd.js", "essentia/essentia.js-core.umd.js");
+} catch (e) {   // the local game doesn't serve that folder
+  importScripts("https://cdn.jsdelivr.net/npm/essentia.js@0.1.3/dist/essentia-wasm.umd.js",
+                "https://cdn.jsdelivr.net/npm/essentia.js@0.1.3/dist/essentia.js-core.umd.js");
+}
 
 const RATE = 44100, HOP = 441;            // a reading every 10 ms, as in game/own.py
 const STEP = 0.01;
@@ -132,7 +136,7 @@ function fineTune(values, tonic, furthest = 40) {
 }
 // ---- 2b. Sa from the voice alone (core/voice_sa.py; its weights come with the model) ----
 const REF = 55, LOWEST = 90, HIGHEST = 400, SA_STEP = 10, HELD_FOR = 5, HELD_WITHIN = 30, FEWEST_HELD = 100;
-const DRONE = -35, TRUST_WITH_DRONE = 6, TRUST_WITHOUT = 2;
+const DRONE = -21, TRUST_WITH_DRONE = 6, TRUST_WITHOUT = 2;
 function absolute(values) {
   const cents = new Float64Array(values.length);
   for (let i = 0; i < values.length; i++) cents[i] = values[i] > 0 ? 1200 * Math.log2(values[i] / REF) : NaN;

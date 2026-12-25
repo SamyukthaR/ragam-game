@@ -5,6 +5,13 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
 <title>Which ragam?</title>
+<!-- On an iPhone, Share > Add to Home Screen makes it open like an app -->
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Ragam">
+<meta name="theme-color" content="#f6f3ee">
 <style>
   :root {
     --bg: #f6f3ee; --card: #fffdf9; --ink: #26221d; --soft: #6f675d; --line: #e4ddd2;
@@ -80,6 +87,9 @@
   .modes button { border-radius: 999px; padding: 6px 14px; font-size: 15px; }
   .modes button.on { background: var(--chip-on); color: var(--chip-on-ink); border-color: var(--chip-on); }
   .modes .count { opacity: .7; margin-left: 4px; }
+  .offline { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: -6px 0 16px; }
+  .offline button { border-radius: 999px; padding: 4px 12px; font-size: 14px; }
+  .offline .note { margin: 0; }
   .result.neutral { background: var(--chip); color: var(--soft); }
   .choices { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 16px; }
   .choices input[type=text] { font-size: 15px; padding: 8px 11px; flex: 1 1 160px; }
@@ -118,6 +128,10 @@
     <button id="mode-help">Help train the model<span class="count" id="left"></span></button>
     <button id="mode-sing">Sing</button>
   </nav>
+  <div class="offline hidden" id="offline">
+    <button id="save-offline">Save for offline</button>
+    <span class="note" id="offline-state"></span>
+  </div>
 
   <section class="card hidden" id="sing-card">
     <div class="player">
@@ -269,7 +283,8 @@ async function unlock(password) {
   $("all-names").innerHTML = [...new Set(Object.values(names))].sort().map(n => `<option value="${n}">`).join("");
   $("modes").classList.remove("hidden");
   $("mode-help").classList.toggle("hidden", !(form && checks.length));
-  showLeft(); showScore(); drawChips(); next();
+  $("offline").classList.toggle("hidden", !("caches" in window));
+  showLeft(); showScore(); drawChips(); next(); offlineState(); flush();
 }
 
 // ---- Spellings: 'thodi' and 'Todi' are the same ragam (the same rules as core/ragams.py). ----
@@ -367,11 +382,33 @@ async function nextCheck() {
 }
 
 function send(answer) {
-  // A Google Form takes answers from anywhere, but doesn't let the page read its reply ("no-cors").
+  // Answers wait in this phone's storage ("the outbox") until they've gone, so none are lost offline.
   const body = new URLSearchParams({[form.fields.video]: round.video, [form.fields.title]: round.title_ragam,
                                     [form.fields.answer]: answer, [form.fields.name]: localStorage.getItem("ragam-web-name")});
-  fetch(form.action, {method: "POST", mode: "no-cors", body}).catch(() => {});
+  outbox(box => box.push({action: form.action, body: body.toString()}));
+  flush();
 }
+function outbox(change) {
+  const box = JSON.parse(localStorage.getItem("ragam-web-outbox") || "[]");
+  if (change) { change(box); localStorage.setItem("ragam-web-outbox", JSON.stringify(box)); }
+  return box;
+}
+let flushing = false;
+async function flush() {
+  // A Google Form takes answers from anywhere, but doesn't let the page read its reply ("no-cors"),
+  // so "sent" means only that the network took it. Offline, fetch fails and the answer stays for next time.
+  if (flushing) return;
+  flushing = true;
+  while (outbox().length) {
+    const first = outbox()[0];
+    try { await fetch(first.action, {method: "POST", mode: "no-cors", body: new URLSearchParams(first.body)}); }
+    catch (e) { break; }
+    outbox(box => box.shift());
+  }
+  flushing = false;
+  offlineState();
+}
+window.addEventListener("online", flush);
 
 function settle(text) {
   done.add(round.video); localStorage.setItem("ragam-web-done", JSON.stringify([...done]));
@@ -381,7 +418,8 @@ function settle(text) {
 }
 function answer(name) {
   send(name); helped++; localStorage.setItem("ragam-web-helped", helped);
-  settle(name === "NONE" ? "Sent: not usable ✓" : `Sent: ${name} ✓`);
+  const how = navigator.onLine ? "Sent" : "Saved, and sent when you're back online";
+  settle(name === "NONE" ? `${how}: not usable ✓` : `${how}: ${name} ✓`);
 }
 
 function revealCheck(typed) {
@@ -413,7 +451,13 @@ function revealCheck(typed) {
 }
 
 async function playSealed(path) {
-  const sound = await open(path);
+  let sound;
+  try { sound = await open(path); }
+  catch (e) {
+    $("error").textContent = navigator.onLine ? "That clip didn't load. Try the next one."
+                                              : "That clip isn't saved on this phone. Try the next one.";
+    return;
+  }
   if (blobUrl) URL.revokeObjectURL(blobUrl);
   blobUrl = URL.createObjectURL(new Blob([sound], {type: "audio/mp4"}));
   audio.src = blobUrl; audio.play().catch(() => {});
@@ -535,6 +579,63 @@ $("rec").onclick = async () => {
   $("icon-rec").classList.add("hidden"); $("icon-stop").classList.remove("hidden");
   $("rec-state").textContent = "Listening… press to stop";
 };
+
+// ---- Offline: "Save for offline" keeps every file of the site on this phone; sw.js hands them back. ----
+const SAVED = "ragam-files";
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+
+async function offlineState(text) {
+  const state = $("offline-state"), waitingToSend = outbox().length;
+  const sending = waitingToSend ? ` ${waitingToSend} answer${waitingToSend === 1 ? "" : "s"} waiting to send.` : "";
+  if (text) { state.textContent = text + sending; return; }
+  const saved = localStorage.getItem("ragam-web-offline");
+  if (!navigator.onLine) { state.textContent = (saved ? "Offline: playing from this phone." : "Offline.") + sending; return; }
+  try {
+    const list = await (await fetch("offline.json", {cache: "no-store"})).json();
+    state.textContent = (saved === list.build ? "Saved on this phone ✓" : saved ? `New songs to save (${list.megabytes} MB in all).`
+                         : `About ${list.megabytes} MB, over wifi.`) + sending;
+  } catch (e) { state.textContent = sending.trim(); }
+}
+
+async function saveOffline() {
+  const button = $("save-offline");
+  button.disabled = true;
+  try {
+    if (navigator.storage && navigator.storage.persist) await navigator.storage.persist();    // please don't clear it
+    const list = await (await fetch("offline.json", {cache: "no-store"})).json();
+    const cache = await caches.open(SAVED), base = new URL("./", location.href);
+    const where = file => new URL(file, base).href;
+    const wanted = new Set(list.files.map(where));
+    const have = new Set();
+    for (const request of await cache.keys()) {
+      if (wanted.has(request.url)) have.add(request.url); else await cache.delete(request);    // gone from the site
+    }
+    // Clips never change, so only new ones are fetched; the page, answers and model are fetched every time.
+    const todo = list.files.filter(file => list.fresh.includes(file) || !have.has(where(file)));
+    let done = list.files.length - todo.length, failed = 0;
+    const show = () => offlineState(`Saving ${done} of ${list.files.length}… keep this open.`);
+    show();
+    await Promise.all([1, 2, 3, 4].map(async () => {
+      while (todo.length) {
+        const file = todo.shift();
+        try {
+          const reply = await fetch(file, {cache: "no-store"});
+          if (!reply.ok) throw new Error(reply.status);
+          await cache.put(where(file), reply);
+          done++;
+        } catch (e) { failed++; }
+        if (done % 10 === 0) show();
+      }
+    }));
+    if (failed) offlineState(`${failed} files didn't download. Press Save again to finish.`);
+    else { localStorage.setItem("ragam-web-offline", list.build); offlineState(`Saved on this phone ✓ (${list.megabytes} MB)`); }
+  } catch (e) {
+    offlineState(e.name === "QuotaExceededError" ? "Not enough room on this phone." : "Couldn't save. Are you online?");
+  }
+  button.disabled = false;
+}
+$("save-offline").onclick = saveOffline;
+window.addEventListener("offline", () => offlineState());
 
 // A link ending in #password opens the game straight away; so does a password used here before.
 const given = decodeURIComponent(location.hash.slice(1)) || localStorage.getItem("ragam-web-password");
