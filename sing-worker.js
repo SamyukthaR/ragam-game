@@ -418,6 +418,9 @@ function guess(chosen) {
   const points = pieces.map(([start, group]) => opinion(group, cents, start));
   const R = model.ragams.length;
   const mean = new Array(R).fill(0).map((_, r) => points.reduce((s, p) => s + p[r], 0) / points.length);
+  // Honest percentages (game/calibrate.py): the average, times scale x clips ^ power.
+  const cal = model.calibration, factor = cal ? cal.song_scale * points.length ** cal.song_power : 1;
+  for (let r = 0; r < R; r++) mean[r] *= factor;
   const top = Math.max(...mean), chance = mean.map(v => Math.exp(v - top)), sum = chance.reduce((a, b) => a + b, 0);
   const order = chance.map((c, r) => [c / sum, r]).sort((a, b) => b[0] - a[0]);
   return {seconds, ready: true, sa: using, choices,
@@ -435,7 +438,7 @@ function unpack(text) {
           notesWeights: new Int8Array(bytes(raw.notes.weights)), notesScale: new Float32Array(bytes(raw.notes.scale)),
           notesBias: new Float32Array(bytes(raw.notes.bias)),
           movement: raw.movement.map(m => ({weights: new Float32Array(bytes(m.weights)), bias: new Float32Array(bytes(m.bias))})),
-          sa: raw.sa};
+          sa: raw.sa, calibration: raw.calibration};
 }
 
 function startEssentia() {
