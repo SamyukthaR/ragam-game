@@ -326,19 +326,26 @@ function findNotes(input) {
 
 // ---- 4. What the classifier looks at (game/features.py, game/movement.py) ----
 function snippets(notes) {
-  const counts = new Map(), phrases = [];
+  // Plain snippets up to 4 notes, then again up to 3 with resting notes (held 0.5 s or longer) marked "G3_".
+  const counts = new Map(), phrases = [], marked = [];
   let lastEnd = null;
   for (const [semitone, start, end] of notes) {
-    if (lastEnd === null || start - lastEnd > 0.5) phrases.push([]);
-    phrases[phrases.length - 1].push(SWARAS[pyMod(semitone, 12)]);
+    if (lastEnd === null || start - lastEnd > 0.5) { phrases.push([]); marked.push([]); }
+    const swara = SWARAS[pyMod(semitone, 12)];
+    phrases[phrases.length - 1].push(swara);
+    marked[marked.length - 1].push(end - start >= 0.5 ? swara + "_" : swara);
     lastEnd = end;
   }
-  for (const p of phrases)
-    for (let size = 1; size <= 4; size++)
-      for (let i = 0; i + size <= p.length; i++) {
-        const s = p.slice(i, i + size).join(" ");
-        counts.set(s, (counts.get(s) || 0) + 1);
-      }
+  const count = (groups, longest, prefix) => {
+    for (const p of groups)
+      for (let size = 1; size <= longest; size++)
+        for (let i = 0; i + size <= p.length; i++) {
+          const s = prefix + p.slice(i, i + size).join(" ");
+          counts.set(s, (counts.get(s) || 0) + 1);
+        }
+  };
+  count(phrases, 4, "");
+  count(marked, 3, "h ");
   return counts;
 }
 function clips(notes) {
