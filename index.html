@@ -407,11 +407,16 @@ function setMode(m) {
 async function nextCheck() {
   const left = waiting();
   if (!left.length) { $("error").textContent = "You've heard every song waiting to be checked. Thank you!"; audio.removeAttribute("src"); return; }
-  // Songs nobody has named come first. Then pick the ragam, so every ragam gets heard, not just the ones with the most songs.
+  // Songs nobody has named come first. Then the ones whose title the computer doubts, most doubted first
+  // (the list comes in that order). Then pick the ragam, so every ragam gets heard, not just the ones with the most songs.
   const ragams = [...new Set(left.map(c => c.title_ragam))];
-  const ragam = ragams.includes("") ? "" : ragams[Math.floor(Math.random() * ragams.length)];
-  const pool = left.filter(c => c.title_ragam === ragam);
-  round = pool[Math.floor(Math.random() * pool.length)];
+  const doubted = left.filter(c => c.doubted);
+  if (!ragams.includes("") && doubted.length) round = doubted[0];
+  else {
+    const ragam = ragams.includes("") ? "" : ragams[Math.floor(Math.random() * ragams.length)];
+    const pool = left.filter(c => c.title_ragam === ragam);
+    round = pool[Math.floor(Math.random() * pool.length)];
+  }
   answered = false;
   $("check-reveal").classList.add("hidden");
   $("guess-form").classList.remove("hidden"); $("guess-actions").classList.remove("hidden");
